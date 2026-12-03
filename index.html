@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADHD Ball Bounce</title>
+<style>
+  :root { --bg:#111216; --panel:#1b1c22; --line:#2c2e38; --text:#e8e8ee; --muted:#9a9cab; --accent:#ff2ad4; }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+    font:14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #app { display:flex; height:100%; gap:0; }
+  #stage { flex:1; display:flex; align-items:center; justify-content:center; padding:16px; min-width:0; }
+  canvas { height:min(calc(100vh - 32px), calc((100vw - 340px) * 16 / 9)); aspect-ratio:9/16;
+    border-radius:12px; background:#1b1b1f; box-shadow:0 10px 40px rgba(0,0,0,.5); cursor:crosshair; touch-action:none; }
+  #panel { width:300px; flex:none; background:var(--panel); border-left:1px solid var(--line);
+    padding:18px; overflow-y:auto; }
+  h1 { font-size:18px; margin:0 0 14px; letter-spacing:.3px; }
+  h1 span { color:var(--accent); }
+  select, button { width:100%; background:#25262e; color:var(--text); border:1px solid var(--line);
+    border-radius:8px; padding:8px 10px; font:inherit; }
+  button { cursor:pointer; } button:hover { border-color:#4a4d5c; }
+  .tabs { display:grid; grid-template-columns:1fr; gap:6px; margin-bottom:10px; }
+  .tabs button { text-align:left; }
+  .tabs button.active { border-color:var(--accent); background:#2e1f2c; }
+  .tabs button small { color:var(--muted); margin-left:6px; }
+  #desc { color:var(--muted); margin:4px 0 14px; min-height:2.8em; }
+  .param { margin-bottom:10px; }
+  .param .lbl { display:flex; justify-content:space-between; color:var(--muted); font-size:12.5px; margin-bottom:3px; }
+  .param output { color:var(--text); font-variant-numeric:tabular-nums; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .check { display:flex; align-items:center; gap:8px; margin:8px 0; color:var(--muted); cursor:pointer; }
+  .row { display:flex; gap:8px; margin:14px 0 8px; }
+  .section { border-top:1px solid var(--line); margin-top:14px; padding-top:12px; }
+  .hint { color:var(--muted); font-size:12px; }
+  kbd { background:#2a2b33; border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:11px; }
+  @media (max-width: 800px) {
+    #app { flex-direction:column; height:auto; }
+    canvas { height:auto; width:min(100%, 480px); }
+    #panel { width:100%; border-left:none; border-top:1px solid var(--line); }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage"><canvas id="c" width="540" height="960"></canvas></div>
+  <aside id="panel">
+    <h1>ADHD <span>Ball Bounce</span></h1>
+    <div class="tabs" id="tabs"></div>
+    <p id="desc"></p>
+    <div id="params"></div>
+    <div class="row"><button id="restart">Restart</button><button id="pause">Pause</button></div>
+    <div class="section">
+      <div class="param">
+        <div class="lbl"><span>Sim speed</span><output id="speedOut">1.00×</output></div>
+        <input type="range" id="speed" min="0.1" max="3" step="0.05" value="1">
+      </div>
+      <label class="check"><input type="checkbox" id="sound"> Sound (bounce notes)</label>
+      <label class="check"><input type="checkbox" id="showTitle" checked> Show title text</label>
+      <label class="check"><input type="checkbox" id="showTrail" checked> Ball trails</label>
+    </div>
+    <p class="hint"><kbd>Space</kbd> pause · <kbd>R</kbd> restart · <kbd>1</kbd>–<kbd>5</kbd> switch sim · click the canvas to kick the ball(s)</p>
+  </aside>
+</div>
+
+<script>
+'use strict';
+// ---------------------------------------------------------------------------
+// Setup
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 540, H = 960;               // logical (portrait 9:16) resolution
+const CX = W / 2, CY = H / 2 + 70;    // arena center (below the title)
+const TAU = Math.PI * 2;
+const DT = 1 / 240;                   // fixed physics step
+const MAX_SPEED = 2400;
+
+function fitCanvas() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+fitCanvas();
+window.addEventListener('resize', fitCanvas);
+
+const G = { speed: 1, sound: false, title: true, trail: true, paused: false };
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+function angDiff(a, b) {
+  let d = (a - b) % TAU;
+  if (d > Math.PI) d -= TAU;
+  if (d < -Math.PI) d += TAU;
+  return d;
+}
+const hsl = (h, s = 100, l = 55, a = 1) => `hsla(${((h % 360) + 360) % 360},${s}%,${l}%,${a})`;
+
+// ---------------------------------------------------------------------------
+// Sound (tiny WebAudio synth, pentatonic so every bounce sounds musical)
+// ---------------------------------------------------------------------------
+let actx = null, lastTone = 0, noteIdx = 0;
+const PENTA = [0, 2, 4, 7, 9];
+function ensureAudio() {
+  if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+  if (actx.state === 'suspended') actx.resume();
+}
+function tone(freq, dur = 0.14, type = 'triangle', vol = 0.12) {
+  if (!G.sound || !actx) return;
+  const t = actx.currentTime;
+  if (t - lastTone < 0.025) return;   // throttle
+  lastTone = t;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, t);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g).connect(actx.destination);
+  o.start(t); o.stop(t + dur + 0.02);
+}
+function penta(i) {
+  const oct = Math.floor(i / 5), deg = PENTA[((i % 5) + 5) % 5];
+  return 261.63 * Math.pow(2, (deg + 12 * oct) / 12);
+}
+function bounceSound() { tone(penta(noteIdx++ % 12)); }
+function breakSound(level) {
+  if (!G.sound || !actx) return;
+  lastTone = 0; tone(penta(8 + (level % 7)), 0.25, 'square', 0.07);
+}
+
+// ---------------------------------------------------------------------------
+// Physics primitives
+// ---------------------------------------------------------------------------
+class Ball {
+  constructor(x, y, vx, vy, r, hue = 320) {
+    Object.assign(this, { x, y, vx, vy, r, hue });
+    this.trail = [];
+  }
+}
+function integrate(b, dt, g) {
+  b.vy += g * dt;
+  const s = Math.hypot(b.vx, b.vy);
+  if (s > MAX_SPEED) { b.vx *= MAX_SPEED / s; b.vy *= MAX_SPEED / s; }
+  b.x += b.vx * dt; b.y += b.vy * dt;
+}
+// n = unit normal pointing from the wall towards where the ball should be.
+function reflect(b, nx, ny, e) {
+  const vn = b.vx * nx + b.vy * ny;
+  if (vn < 0) { b.vx -= (1 + e) * vn * nx; b.vy -= (1 + e) * vn * ny; return -vn; }
+  return 0;
+}
+// Ball vs. a static round point (used for the ends of a ring's gap).
+function collidePoint(b, px, py, pr, e) {
+  const dx = b.x - px, dy = b.y - py, d = Math.hypot(dx, dy), min = b.r + pr;
+  if (d < min && d > 1e-6) {
+    const nx = dx / d, ny = dy / d;
+    b.x = px + nx * min; b.y = py + ny * min;
+    return reflect(b, nx, ny, e);
+  }
+  return 0;
+}
+// Ball kept INSIDE a ring of radius R / thickness th, with an optional gap.
+// Returns the impact speed (0 if no hit).
+function collideRing(b, cx, cy, R, th, gapAngle, gapHalf, e) {
+  const dx = b.x - cx, dy = b.y - cy, d = Math.hypot(dx, dy) || 1e-6;
+  const ux = dx / d, uy = dy / d, half = th / 2;
+  let imp = 0;
+  const inGap = gapHalf > 0 && Math.abs(angDiff(Math.atan2(dy, dx), gapAngle)) < gapHalf;
+  if (!inGap) {
+    const lim = R - half - b.r;
+    if (d > lim) {
+      b.x = cx + ux * lim; b.y = cy + uy * lim;
+      imp = reflect(b, -ux, -uy, e);
+    }
+  }
+  if (gapHalf > 0) {
+    for (const s of [-1, 1]) {
+      const a = gapAngle + s * gapHalf;
+      imp = Math.max(imp, collidePoint(b, cx + Math.cos(a) * R, cy + Math.sin(a) * R, half, e));
+    }
+  }
+  return imp;
+}
+// Ball kept inside a rotating regular polygon (moving walls transfer velocity).
+function collidePolygon(b, cx, cy, R, sides, rot, omega, e, fr) {
+  let imp = 0;
+  const apothem = R * Math.cos(Math.PI / sides);
+  for (let i = 0; i < sides; i++) {
+    const mid = rot + (i + 0.5) * TAU / sides;
+    const nx = -Math.cos(mid), ny = -Math.sin(mid);           // inward normal
+    const s = apothem + (b.x - cx) * nx + (b.y - cy) * ny;     // distance to edge line
+    if (s < b.r) {
+      b.x += nx * (b.r - s); b.y += ny * (b.r - s);
+      const qx = b.x - nx * b.r - cx, qy = b.y - ny * b.r - cy;
+      const wvx = -omega * qy, wvy = omega * qx;                // wall velocity at contact
+      const rvx = b.vx - wvx, rvy = b.vy - wvy;
+      const vn = rvx * nx + rvy * ny;
+      if (vn < 0) {
+        const tx = -ny, ty = nx, vt = rvx * tx + rvy * ty;
+        const nvn = -e * vn, nvt = vt * (1 - fr);
+        b.vx = wvx + nx * nvn + tx * nvt;
+        b.vy = wvy + ny * nvn + ty * nvt;
+        imp = Math.max(imp, -vn);
+      }
+    }
+  }
+  return imp;
+}
+function collideBalls(a, b, e) {
+  const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy), min = a.r + b.r;
+  if (d >= min || d < 1e-6) return 0;
+  const nx = dx / d, ny = dy / d, ma = a.r * a.r, mb = b.r * b.r, ov = min - d;
+  a.x -= nx * ov * mb / (ma + mb); a.y -= ny * ov * mb / (ma + mb);
+  b.x += nx * ov * ma / (ma + mb); b.y += ny * ov * ma / (ma + mb);
+  const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+  if (rel >= 0) return 0;
+  const j = -(1 + e) * rel / (1 / ma + 1 / mb);
+  a.vx -= j / ma * nx; a.vy -= j / ma * ny;
+  b.vx += j / mb * nx; b.vy += j / mb * ny;
+  return -rel;
+}
+// Keep bounces lively: enforce a minimum speed and add a tiny random spin so
+// the motion never settles into a perfectly repeating loop.
+function liven(b, minSpeed, jitter = 0.04) {
+  const a = rand(-jitter, jitter), c = Math.cos(a), s = Math.sin(a);
+  const vx = b.vx * c - b.vy * s, vy = b.vx * s + b.vy * c;
+  b.vx = vx; b.vy = vy;
+  const sp = Math.hypot(b.vx, b.vy);
+  if (sp < minSpeed && sp > 1e-6) { b.vx *= minSpeed / sp; b.vy *= minSpeed / sp; }
+}
+
+// ---------------------------------------------------------------------------
+// Visual effects (shared)
+// ---------------------------------------------------------------------------
+const particles = [];
+let flash = 0, shake = 0;
+function spawnParticle(x, y, vx, vy, hue, life, size) {
+  if (particles.length > 3000) return;
+  particles.push({ x, y, vx, vy, hue, life, max: life, size });
+}
+function burst(x, y, n, hue, speed = 300) {
+  for (let i = 0; i < n; i++) {
+    const a = rand(0, TAU), s = rand(0.2, 1) * speed;
+    spawnParticle(x, y, Math.cos(a) * s, Math.sin(a) * s, hue + rand(-20, 20), rand(0.5, 1.2), rand(2, 5));
+  }
+}
+function updateParticles(dt) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.vy += 700 * dt; p.vx *= 0.99;
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.life -= dt;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  flash = Math.max(0, flash - dt * 3);
+  shake = Math.max(0, shake - dt * 30);
+}
+function drawParticles() {
+  for (const p of particles) {
+    ctx.fillStyle = hsl(p.hue, 100, 60, clamp(p.life / p.max, 0, 1));
+    ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+  }
+}
+function recordTrail(b, len = 16) {
+  b.trail.push(b.x, b.y);
+  if (b.trail.length > len * 2) b.trail.splice(0, b.trail.length - len * 2);
+}
+function drawBall(b, color = '#fff', trailHue = b.hue) {
+  const t = b.trail, n = t.length / 2;
+  if (G.trail && n > 1) {
+    ctx.lineCap = 'round';
+    for (let i = 1; i < n; i++) {
+      const k = i / n;
+      ctx.strokeStyle = hsl(trailHue, 100, 60, k * 0.9);
+      ctx.lineWidth = b.r * 2 * k;
+      ctx.beginPath();
+      ctx.moveTo(t[i * 2 - 2], t[i * 2 - 1]);
+      ctx.lineTo(t[i * 2], t[i * 2 + 1]);
+      ctx.stroke();
+    }
+  }
+  ctx.save();
+  ctx.shadowColor = hsl(trailHue, 100, 70);
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = color;
+  ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+function centerText(text, y, size, color, alpha = 1) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.font = `900 ${size}px "Arial Black", Impact, system-ui, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.lineWidth = size / 7; ctx.strokeStyle = 'rgba(0,0,0,.85)'; ctx.lineJoin = 'round';
+  ctx.strokeText(text, CX, y);
+  ctx.fillStyle = color; ctx.fillText(text, CX, y);
+  ctx.restore();
+}
+// Multi-coloured title: lines = [[ [text, color], ... ], ...]
+function drawTitle(lines) {
+  const size = 40, lh = 52, top = 90;
+  ctx.save();
+  ctx.font = `900 ${size}px "Arial Black", Impact, system-ui, sans-serif`;
+  ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+  lines.forEach((segs, li) => {
+    const total = segs.reduce((w, [t]) => w + ctx.measureText(t).width, 0);
+    const scale = Math.min(1, (W - 40) / total);
+    let x = CX - total * scale / 2;
+    const y = top + li * lh;
+    ctx.save();
+    ctx.translate(x, y); ctx.scale(scale, scale);
+    let cx = 0;
+    for (const [t, c] of segs) {
+      ctx.lineWidth = 9; ctx.strokeStyle = '#000'; ctx.strokeText(t, cx, 0);
+      ctx.fillStyle = c; ctx.fillText(t, cx, 0);
+      cx += ctx.measureText(t).width;
+    }
+    ctx.restore();
+  });
+  ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Simulations
+// ---------------------------------------------------------------------------
+const SIMS = {};
+
+// 1) Escape the endless rings ------------------------------------------------
+SIMS.rings = {
+  name: 'Escape the Rings',
+  desc: 'The ball bounces inside rotating rings. Slip through a ring\'s opening and it shatters — the rest close in. Endless.',
+  title: () => [[['Will the ', '#fff'], ['BALL ESCAPE', '#ff2ad4'], [' the', '#fff']], [['ENDLESS RINGS?', '#d4ff3a']]],
+  params: [
+    { key: 'gravity', label: 'Gravity', min: 0, max: 2000, step: 10, value: 900 },
+    { key: 'gap', label: 'Opening size (°)', min: 15, max: 120, step: 1, value: 32 },
+    { key: 'rotSpeed', label: 'Ring spin (rad/s)', min: -4, max: 4, step: 0.05, value: 1.2 },
+    { key: 'twist', label: 'Spiral twist', min: 0, max: 1, step: 0.01, value: 0.35 },
+    { key: 'baseR', label: 'Inner ring radius', min: 40, max: 220, step: 1, value: 80, reset: true },
+    { key: 'spacing', label: 'Ring spacing', min: 8, max: 40, step: 1, value: 14 },
+    { key: 'thickness', label: 'Ring thickness', min: 1, max: 10, step: 0.5, value: 4 },
+    { key: 'count', label: 'Rings on screen', min: 5, max: 60, step: 1, value: 40 },
+    { key: 'ballSize', label: 'Ball radius', min: 3, max: 18, step: 0.5, value: 7 },
+    { key: 'minSpeed', label: 'Min bounce speed', min: 0, max: 1200, step: 10, value: 450 },
+  ],
+  create(P) {
+    const rings = [];
+    let nextId = 0, score = 0, rot = -Math.PI / 2;
+    const ball = new Ball(CX, CY - 10, rand(-250, 250), -100, P.ballSize, 320);
+    const targetR = i => P.baseR + i * P.spacing;
+    const ringAngle = r => rot + r.id * P.twist;
+    const ringHue = r => 110 - r.id * 6;
+    function addRing() { rings.push({ id: nextId++, r: targetR(rings.length) }); }
+    while (rings.length < P.count) addRing();
+
+    function shatter(ring) {
+      const gh = P.gap * Math.PI / 360, a0 = ringAngle(ring);
+      const n = Math.round(clamp(ring.r * 0.6, 40, 140));
+      for (let i = 0; i < n; i++) {
+        const a = a0 + gh + Math.random() * (TAU - 2 * gh);
+        const s = rand(60, 380);
+        spawnParticle(CX + Math.cos(a) * ring.r, CY + Math.sin(a) * ring.r,
+          Math.cos(a) * s + rand(-60, 60), Math.sin(a) * s + rand(-60, 60),
+          ringHue(ring) + rand(-15, 15), rand(0.6, 1.3), rand(2, 5));
+      }
+      flash = 0.25; shake = 5;
+    }
+    return {
+      step(dt) {
+        rot += P.rotSpeed * dt;
+        while (rings.length < P.count) addRing();
+        if (rings.length > P.count) rings.length = P.count;
+        rings.forEach((r, i) => { r.r += (targetR(i) - r.r) * Math.min(1, dt * 7); });
+        ball.r = P.ballSize;
+        integrate(ball, dt, P.gravity);
+        const ring = rings[0], gh = P.gap * Math.PI / 360, a = ringAngle(ring);
+        const imp = collideRing(ball, CX, CY, ring.r, P.thickness, a, gh, 1);
+        if (imp > 80) { liven(ball, P.minSpeed); bounceSound(); }
+        // Escaped through the opening?
+        const dx = ball.x - CX, dy = ball.y - CY, d = Math.hypot(dx, dy);
+        const inGap = Math.abs(angDiff(Math.atan2(dy, dx), a)) < gh;
+        if ((inGap && d > ring.r) || d > ring.r + P.thickness + ball.r) {
+          shatter(ring); rings.shift(); score++; addRing(); breakSound(score);
+        }
+      },
+      frame() { recordTrail(ball, 14); },
+      draw() {
+        const gh = P.gap * Math.PI / 360;
+        ctx.lineWidth = P.thickness; ctx.lineCap = 'butt';
+        const maxR = Math.hypot(W, H);
+        for (let i = rings.length - 1; i >= 0; i--) {
+          const r = rings[i];
+          if (r.r > maxR) continue;
+          const a = ringAngle(r);
+          ctx.strokeStyle = hsl(ringHue(r));
+          ctx.beginPath(); ctx.arc(CX, CY, r.r, a + gh, a + TAU - gh); ctx.stroke();
+        }
+        centerText(String(score), CY, 44, hsl(ringHue(rings[0]) + 40, 100, 62), 0.95);
+        drawBall(ball, '#fff', 320);
+      },
+      kick(x, y) { ball.vx += (ball.x - x) * 3; ball.vy += (ball.y - y) * 3 - 300; },
+    };
+  },
+};
+
+// 2) Growing ball ------------------------------------------------------------
+SIMS.grow = {
+  name: 'Growing Ball',
+  desc: 'Every bounce makes the ball bigger. When it fills the circle it pops and starts over.',
+  title: () => [[['Can the ', '#fff'], ['BALL', '#38e1ff']], [['FILL', '#ffd23a'], [' the CIRCLE?', '#fff']]],
+  params: [
+    { key: 'gravity', label: 'Gravity', min: 0, max: 2000, step: 10, value: 1000 },
+    { key: 'growth', label: 'Growth per bounce', min: 0.2, max: 8, step: 0.1, value: 2.6 },
+    { key: 'arena', label: 'Circle radius', min: 120, max: 260, step: 1, value: 240, reset: true },
+    { key: 'startSize', label: 'Starting radius', min: 3, max: 40, step: 1, value: 10, reset: true },
+    { key: 'minSpeed', label: 'Min bounce speed', min: 0, max: 1500, step: 10, value: 600 },
+  ],
+  create(P) {
+    let ball, bounces, popTimer = 0, hue = 0;
+    function reset() {
+      ball = new Ball(CX + rand(-40, 40), CY - 60, rand(-300, 300), 0, P.startSize, rand(0, 360));
+      bounces = 0; hue = ball.hue;
+    }
+    reset();
+    return {
+      step(dt) {
+        if (popTimer > 0) { popTimer -= dt; if (popTimer <= 0) reset(); return; }
+        integrate(ball, dt, P.gravity);
+        const imp = collideRing(ball, CX, CY, P.arena, 6, 0, 0, 1);
+        if (imp > 60) {
+          ball.r += P.growth; bounces++; hue += 13; ball.hue = hue;
+          liven(ball, P.minSpeed); bounceSound();
+          const dx = ball.x - CX, dy = ball.y - CY, d = Math.hypot(dx, dy) || 1;
+          burst(CX + dx / d * (P.arena - 3), CY + dy / d * (P.arena - 3), 8, hue, 200);
+          if (ball.r >= P.arena - 3 - 2) {
+            for (let i = 0; i < 6; i++) burst(CX + rand(-80, 80), CY + rand(-80, 80), 40, hue + i * 40, 600);
+            flash = 0.6; shake = 10; popTimer = 1.2; breakSound(bounces);
+          }
+        }
+      },
+      frame() { recordTrail(ball, 10); },
+      draw() {
+        ctx.save();
+        ctx.lineWidth = 6; ctx.strokeStyle = hsl(hue, 100, 60);
+        ctx.shadowColor = hsl(hue, 100, 60); ctx.shadowBlur = 20;
+        ctx.beginPath(); ctx.arc(CX, CY, P.arena, 0, TAU); ctx.stroke();
+        ctx.restore();
+        const pct = Math.min(100, Math.round(100 * (ball.r / (P.arena - 3)) ** 2));
+        if (popTimer <= 0) {
+          const saved = G.trail; if (ball.r > 40) G.trail = false;
+          drawBall(ball, hsl(hue, 100, 65), hue);
+          G.trail = saved;
+          centerText(`${pct}%`, CY + P.arena + 60, 44, '#fff');
+        } else {
+          centerText('POP!', CY, 72, hsl(hue, 100, 65));
+        }
+        centerText(`${bounces} bounces`, CY + P.arena + 110, 22, '#aaa', 0.8);
+      },
+      kick(x, y) { ball.vx += (ball.x - x) * 3; ball.vy += (ball.y - y) * 3 - 300; },
+    };
+  },
+};
+
+// 3) Escape = multiply --------------------------------------------------------
+SIMS.multiply = {
+  name: 'Ball Multiplier',
+  desc: 'A spinning ring with one opening. Every ball that escapes spawns more balls in the middle. How many can it hold?',
+  title: P => [[['Every ', '#fff'], ['ESCAPE', '#ff3a5c']], [['= ', '#fff'], [`${P.spawn} MORE BALLS`, '#3aff8c']]],
+  params: [
+    { key: 'gravity', label: 'Gravity', min: 0, max: 2000, step: 10, value: 800 },
+    { key: 'gap', label: 'Opening size (°)', min: 10, max: 120, step: 1, value: 36 },
+    { key: 'rotSpeed', label: 'Ring spin (rad/s)', min: -4, max: 4, step: 0.05, value: 1.0 },
+    { key: 'spawn', label: 'Balls spawned per escape', min: 1, max: 5, step: 1, value: 2 },
+    { key: 'arena', label: 'Ring radius', min: 100, max: 250, step: 1, value: 210 },
+    { key: 'ballSize', label: 'Ball radius', min: 3, max: 14, step: 0.5, value: 7 },
+    { key: 'maxBalls', label: 'Max balls', min: 20, max: 600, step: 10, value: 300 },
+    { key: 'minSpeed', label: 'Min bounce speed', min: 0, max: 1200, step: 10, value: 450 },
+  ],
+  create(P) {
+    let balls = [], escaped = 0, rot = -Math.PI / 2, hueN = 0;
+    function spawn() {
+      const a = rand(0, TAU), s = rand(250, 450);
+      balls.push(new Ball(CX + rand(-5, 5), CY + rand(-5, 5), Math.cos(a) * s, Math.sin(a) * s, P.ballSize, (hueN++ * 37) % 360));
+    }
+    spawn();
+    const inside = () => balls.reduce((n, b) => n + (b.out ? 0 : 1), 0);
+    return {
+      step(dt) {
+        rot += P.rotSpeed * dt;
+        const gh = P.gap * Math.PI / 360;
+        let born = 0;
+        for (const b of balls) {
+          b.r = P.ballSize;
+          integrate(b, dt, P.gravity);
+          if (b.out) continue;
+          const imp = collideRing(b, CX, CY, P.arena, 5, rot, gh, 1);
+          if (imp > 80) { liven(b, P.minSpeed); if (balls.length < 40) bounceSound(); }
+          const dx = b.x - CX, dy = b.y - CY;
+          if (Math.hypot(dx, dy) > P.arena && Math.abs(angDiff(Math.atan2(dy, dx), rot)) < gh + 0.05) {
+            b.out = true; escaped++; born += P.spawn;
+            burst(b.x, b.y, 10, b.hue, 200); breakSound(escaped);
+          }
+        }
+        balls = balls.filter(b => !b.out || (b.y < H + 40 && b.x > -40 && b.x < W + 40));
+        while (born-- > 0 && inside() < P.maxBalls) spawn();
+        if (inside() === 0) spawn();
+      },
+      frame() { if (balls.length < 60) for (const b of balls) recordTrail(b, 8); else for (const b of balls) b.trail.length = 0; },
+      draw() {
+        const gh = P.gap * Math.PI / 360;
+        ctx.save();
+        ctx.lineWidth = 5; ctx.strokeStyle = '#fff'; ctx.shadowColor = '#7cf'; ctx.shadowBlur = 16;
+        ctx.beginPath(); ctx.arc(CX, CY, P.arena, rot + gh, rot + TAU - gh); ctx.stroke();
+        ctx.restore();
+        for (const b of balls) drawBall(b, hsl(b.hue, 100, 62), b.hue);
+        centerText(`${inside()} balls`, CY + P.arena + 70, 44, '#3aff8c');
+        centerText(`${escaped} escaped`, CY + P.arena + 120, 22, '#aaa', 0.8);
+      },
+      kick(x, y) { for (const b of balls) if (!b.out) { b.vx += (b.x - x) * 2; b.vy += (b.y - y) * 2 - 200; } },
+    };
+  },
+};
+
+// 4) Spinning polygon ---------------------------------------------------------
+const POLY_NAMES = { 3: 'TRIANGLE', 4: 'SQUARE', 5: 'PENTAGON', 6: 'HEXAGON', 7: 'HEPTAGON', 8: 'OCTAGON', 9: 'NONAGON', 10: 'DECAGON' };
+SIMS.polygon = {
+  name: 'Spinning Polygon',
+  desc: 'Balls trapped in a rotating polygon. The moving walls fling them around; balls collide with each other too.',
+  title: P => [[['Trapped in a ', '#fff']], [['SPINNING ', '#ffa53a'], [POLY_NAMES[P.sides] || `${P.sides}-GON`, '#b35cff']]],
+  params: [
+    { key: 'gravity', label: 'Gravity', min: 0, max: 2000, step: 10, value: 900 },
+    { key: 'sides', label: 'Sides', min: 3, max: 12, step: 1, value: 6 },
+    { key: 'rotSpeed', label: 'Spin (rad/s)', min: -5, max: 5, step: 0.05, value: 1.4 },
+    { key: 'arena', label: 'Size', min: 120, max: 260, step: 1, value: 240 },
+    { key: 'balls', label: 'Number of balls', min: 1, max: 30, step: 1, value: 3, reset: true },
+    { key: 'ballSize', label: 'Ball radius', min: 4, max: 30, step: 0.5, value: 14 },
+    { key: 'bounce', label: 'Bounciness', min: 0.3, max: 1.1, step: 0.01, value: 0.92 },
+    { key: 'friction', label: 'Wall friction', min: 0, max: 0.6, step: 0.01, value: 0.12 },
+  ],
+  create(P) {
+    let rot = 0, hits = 0;
+    const balls = [];
+    for (let i = 0; i < P.balls; i++)
+      balls.push(new Ball(CX + rand(-60, 60), CY + rand(-60, 60), rand(-300, 300), rand(-300, 0), P.ballSize, (i * 360 / P.balls + 20) % 360));
+    return {
+      step(dt) {
+        rot += P.rotSpeed * dt;
+        for (const b of balls) {
+          b.r = P.ballSize;
+          integrate(b, dt, P.gravity);
+          const imp = collidePolygon(b, CX, CY, P.arena, P.sides, rot, P.rotSpeed, P.bounce, P.friction);
+          if (imp > 150) { hits++; bounceSound(); }
+        }
+        for (let i = 0; i < balls.length; i++)
+          for (let j = i + 1; j < balls.length; j++)
+            if (collideBalls(balls[i], balls[j], P.bounce) > 150) bounceSound();
+        // safety: if anything ever tunnels out, put it back
+        for (const b of balls) if (Math.hypot(b.x - CX, b.y - CY) > P.arena + 40) { b.x = CX; b.y = CY; b.vx = b.vy = 0; }
+      },
+      frame() { for (const b of balls) recordTrail(b, 14); },
+      draw() {
+        ctx.save();
+        ctx.lineWidth = 6; ctx.lineJoin = 'round';
+        ctx.strokeStyle = '#ffa53a'; ctx.shadowColor = '#ffa53a'; ctx.shadowBlur = 18;
+        ctx.beginPath();
+        for (let i = 0; i <= P.sides; i++) {
+          const a = rot + i * TAU / P.sides;
+          const x = CX + Math.cos(a) * (P.arena + 3), y = CY + Math.sin(a) * (P.arena + 3);
+          i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+        }
+        ctx.closePath(); ctx.stroke();
+        ctx.restore();
+        for (const b of balls) drawBall(b, hsl(b.hue, 100, 62), b.hue);
+        centerText(`${hits} wall hits`, CY + P.arena + 70, 30, '#fff', 0.9);
+      },
+      kick(x, y) { for (const b of balls) { b.vx += (b.x - x) * 3; b.vy += (b.y - y) * 3 - 300; } },
+    };
+  },
+};
+
+// 5) String art ---------------------------------------------------------------
+SIMS.strings = {
+  name: 'String Art',
+  desc: 'Every bounce pins a coloured string to the wall that stays attached to the ball. Watch the web build up.',
+  title: () => [[['Every ', '#fff'], ['BOUNCE', '#ff2ad4'], [' adds', '#fff']], [['a ', '#fff'], ['STRING', '#3ae1ff']]],
+  params: [
+    { key: 'gravity', label: 'Gravity', min: 0, max: 2000, step: 10, value: 700 },
+    { key: 'arena', label: 'Circle radius', min: 120, max: 260, step: 1, value: 240 },
+    { key: 'ballSize', label: 'Ball radius', min: 4, max: 30, step: 0.5, value: 12 },
+    { key: 'speedGain', label: 'Speed gain per bounce', min: 0, max: 60, step: 1, value: 6 },
+    { key: 'maxStrings', label: 'Max strings', min: 10, max: 400, step: 10, value: 160 },
+    { key: 'minSpeed', label: 'Min bounce speed', min: 0, max: 1500, step: 10, value: 500 },
+  ],
+  create(P) {
+    const ball = new Ball(CX + rand(-50, 50), CY - 80, rand(-250, 250), 0, P.ballSize, 200);
+    const anchors = [];
+    let total = 0;
+    return {
+      step(dt) {
+        ball.r = P.ballSize;
+        integrate(ball, dt, P.gravity);
+        const imp = collideRing(ball, CX, CY, P.arena, 4, 0, 0, 1);
+        if (imp > 60) {
+          liven(ball, P.minSpeed);
+          const sp = Math.hypot(ball.vx, ball.vy) || 1, ns = Math.min(MAX_SPEED * 0.8, sp + P.speedGain);
+          ball.vx *= ns / sp; ball.vy *= ns / sp;
+          const dx = ball.x - CX, dy = ball.y - CY, d = Math.hypot(dx, dy) || 1;
+          anchors.push({ x: CX + dx / d * P.arena, y: CY + dy / d * P.arena, hue: (total * 11) % 360 });
+          total++;
+          while (anchors.length > P.maxStrings) anchors.shift();
+          bounceSound();
+        }
+      },
+      frame() { recordTrail(ball, 10); },
+      draw() {
+        ctx.lineWidth = 1.4;
+        for (const a of anchors) {
+          ctx.strokeStyle = hsl(a.hue, 100, 60, 0.85);
+          ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(ball.x, ball.y); ctx.stroke();
+        }
+        ctx.lineWidth = 4; ctx.strokeStyle = '#fff';
+        ctx.beginPath(); ctx.arc(CX, CY, P.arena + 2, 0, TAU); ctx.stroke();
+        for (const a of anchors) { ctx.fillStyle = hsl(a.hue, 100, 65); ctx.beginPath(); ctx.arc(a.x, a.y, 3, 0, TAU); ctx.fill(); }
+        drawBall(ball, '#fff', anchors.length ? anchors[anchors.length - 1].hue : 200);
+        centerText(`${total} strings`, CY + P.arena + 70, 40, '#3ae1ff');
+      },
+      kick(x, y) { ball.vx += (ball.x - x) * 3; ball.vy += (ball.y - y) * 3 - 300; },
+    };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// UI + main loop
+// ---------------------------------------------------------------------------
+const SIM_KEYS = Object.keys(SIMS);
+const paramStore = {};
+let simKey = SIM_KEYS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'rings';
+let sim, P;
+
+const tabsEl = document.getElementById('tabs');
+const paramsEl = document.getElementById('params');
+SIM_KEYS.forEach((k, i) => {
+  const b = document.createElement('button');
+  b.innerHTML = `${SIMS[k].name}<small>${i + 1}</small>`;
+  b.dataset.key = k;
+  b.onclick = () => selectSim(k);
+  tabsEl.appendChild(b);
+});
+
+function restart() {
+  particles.length = 0; flash = 0; shake = 0; noteIdx = 0;
+  sim = SIMS[simKey].create(P);
+}
+function selectSim(k) {
+  simKey = k;
+  history.replaceState(null, '', '#' + k);
+  if (!paramStore[k]) paramStore[k] = Object.fromEntries(SIMS[k].params.map(p => [p.key, p.value]));
+  P = paramStore[k];
+  for (const b of tabsEl.children) b.classList.toggle('active', b.dataset.key === k);
+  document.getElementById('desc').textContent = SIMS[k].desc;
+  buildParams();
+  restart();
+}
+function fmt(spec, v) { return spec.step < 1 ? (+v).toFixed(spec.step < 0.1 ? 2 : 1) : String(v); }
+function buildParams() {
+  paramsEl.innerHTML = '';
+  for (const spec of SIMS[simKey].params) {
+    const wrap = document.createElement('div');
+    wrap.className = 'param';
+    wrap.innerHTML = `<div class="lbl"><span>${spec.label}</span><output></output></div>
+      <input type="range" min="${spec.min}" max="${spec.max}" step="${spec.step}">`;
+    const input = wrap.querySelector('input'), out = wrap.querySelector('output');
+    input.value = P[spec.key]; out.textContent = fmt(spec, P[spec.key]);
+    input.addEventListener('input', () => {
+      P[spec.key] = +input.value; out.textContent = fmt(spec, P[spec.key]);
+      if (spec.reset) restart();
+    });
+    paramsEl.appendChild(wrap);
+  }
+  const resetBtn = document.createElement('button');
+  resetBtn.textContent = 'Reset settings to defaults';
+  resetBtn.onclick = () => { delete paramStore[simKey]; selectSim(simKey); };
+  paramsEl.appendChild(resetBtn);
+}
+
+const pauseBtn = document.getElementById('pause');
+function togglePause() { G.paused = !G.paused; pauseBtn.textContent = G.paused ? 'Resume' : 'Pause'; }
+document.getElementById('restart').onclick = restart;
+pauseBtn.onclick = togglePause;
+const speedEl = document.getElementById('speed');
+speedEl.oninput = () => { G.speed = +speedEl.value; document.getElementById('speedOut').textContent = G.speed.toFixed(2) + '×'; };
+document.getElementById('sound').onchange = e => { G.sound = e.target.checked; if (G.sound) ensureAudio(); };
+document.getElementById('showTitle').onchange = e => { G.title = e.target.checked; };
+document.getElementById('showTrail').onchange = e => { G.trail = e.target.checked; };
+canvas.addEventListener('pointerdown', e => {
+  if (G.sound) ensureAudio();
+  const r = canvas.getBoundingClientRect();
+  sim.kick && sim.kick((e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H);
+});
+window.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  else if (e.key === 'r' || e.key === 'R') restart();
+  else if (/^[1-9]$/.test(e.key) && SIM_KEYS[+e.key - 1]) selectSim(SIM_KEYS[+e.key - 1]);
+});
+
+let last = performance.now(), acc = 0;
+function loop(now) {
+  const el = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (!G.paused) {
+    acc += el * G.speed;
+    let n = 0;
+    while (acc >= DT && n < 60) { sim.step(DT); acc -= DT; n++; }
+    if (n >= 60) acc = 0;
+    sim.frame && sim.frame(el);
+    updateParticles(el * G.speed);
+  }
+  render();
+  requestAnimationFrame(loop);
+}
+function render() {
+  ctx.fillStyle = '#1b1b1f';
+  ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  if (shake > 0) ctx.translate(rand(-shake, shake), rand(-shake, shake));
+  sim.draw();
+  drawParticles();
+  ctx.restore();
+  if (G.title) drawTitle(SIMS[simKey].title(P));
+  if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
+  if (G.paused) centerText('PAUSED', H - 50, 28, '#fff', 0.8);
+}
+
+selectSim(simKey);
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
