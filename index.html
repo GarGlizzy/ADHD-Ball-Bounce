@@ -27,6 +27,7 @@
   #desc { color:var(--muted); margin:4px 0 14px; min-height:2.8em; }
   .param { margin-bottom:10px; }
   .param .lbl { display:flex; justify-content:space-between; color:var(--muted); font-size:12.5px; margin-bottom:3px; }
+  .num { width:90px; background:#25262e; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:2px 6px; font:inherit; text-align:right; }
   .param output { color:var(--text); font-variant-numeric:tabular-nums; }
   input[type=range] { width:100%; accent-color:var(--accent); }
   .check { display:flex; align-items:center; gap:8px; margin:8px 0; color:var(--muted); cursor:pointer; }
@@ -400,46 +401,28 @@ SIMS.rings = {
       const a = rand(0, TAU), s = rand(250, 450);
       const b = new Ball(x + rand(-4, 4), y + rand(-4, 4), Math.cos(a) * s, Math.sin(a) * s, P.ballSize, (ballHue += 47) % 360);
       balls.push(b);
-      if (loud) { burst(b.x, b.y, 24, b.hue, 350); wave(b.x, b.y, b.hue, 120, 0.5, 5); }
     }
     while (rings.length < P.count) rings.push(makeRing(rings.length));
     addBall(CX, CY - 10);
 
     function shatter(ring, b) {
       const gh = halfGap(ring), a0 = ringAngle(ring), hue = ringHue(ring);
-      const n = Math.round(clamp(ring.r * 0.5, 30, 110) * (ring.boss ? 2 : 1));
+      const n = Math.round(clamp(ring.r * 0.12, 8, 30));
       for (let i = 0; i < n; i++) {
-        const a = a0 + gh + Math.random() * (TAU - 2 * gh), s = rand(80, 480);
-        const px = CX + Math.cos(a) * ring.r, py = CY + Math.sin(a) * ring.r;
-        // arc shards flying outward + sparkle squares
-        spawnShard(px, py, Math.cos(a) * s + rand(-50, 50), Math.sin(a) * s + rand(-50, 50),
-          hue + rand(-15, 15), rand(0.7, 1.5), rand(8, 26), a + Math.PI / 2, rand(-9, 9));
-        if (i % 2) spawnParticle(px, py, Math.cos(a) * s * 1.3, Math.sin(a) * s * 1.3, hue + rand(-30, 30), rand(0.5, 1.1), rand(2, 5));
+        const a = a0 + gh + Math.random() * (TAU - 2 * gh), s = rand(60, 260);
+        spawnShard(CX + Math.cos(a) * ring.r, CY + Math.sin(a) * ring.r, Math.cos(a) * s, Math.sin(a) * s,
+          hue + rand(-10, 10), rand(0.5, 0.9), rand(8, 20), a + Math.PI / 2, rand(-6, 6));
       }
-      wave(CX, CY, hue, ring.r + 260, 0.8, ring.boss ? 16 : 8);
-      wave(b.x, b.y, hue + 40, 80, 0.45, 5);
-      flash = ring.boss ? 0.7 : 0.25; shake = ring.boss ? 14 : 5; zoom = ring.boss ? 1 : 0.55; bgPulse = 1; bgHue = hue;
+      wave(CX, CY, hue, ring.r + 120, 0.6, 3);
     }
     function onEscape(ring, b) {
       shatter(ring, b);
-      score++; combo++; comboT = 2.5; bestCombo = Math.max(bestCombo, combo);
+      score++; combo++; comboT = 2.5;
       breakSound(combo);
-      if (P.flip) {
-        dir = -dir; revFlash = 1;
-        popup(dir > 0 ? 'REVERSE ↻' : 'REVERSE ↺', CX, CY - 150, '#ffffff', 26, 0.9);
-      }
-      if (ring.boss) {
-        bossFlash = 1; popup('BOSS DOWN!', CX, CY - 200, '#ffd23a', 40, 1.4);
-        addBall(CX, CY, true);
-      }
-      if (combo >= 3) popup(`${combo}x COMBO`, b.x, b.y - 24, hsl(ringHue(ring) + 60, 100, 68), 22 + Math.min(combo, 20), 0.9);
+      if (P.flip) dir = -dir;
+      if (ring.boss) addBall(CX, CY);
       sinceBall++;
-      if (P.ballEvery && sinceBall >= P.ballEvery + balls.length * 2) { sinceBall = 0; addBall(CX, CY, true); popup('+1 BALL', CX, CY + 120, '#3aff8c', 30, 1.1); }
-      if (score === 10 || score % 25 === 0) {
-        popup(`${score} RINGS!`, CX, CY - 100, '#fff', 56, 1.8);
-        for (let i = 0; i < 5; i++) burst(CX + rand(-120, 120), CY + rand(-120, 120), 40, i * 70 + score, 560);
-        flash = 0.5; shake = 12; zoom = 1;
-      }
+      if (P.ballEvery && sinceBall >= P.ballEvery + balls.length * 2) { sinceBall = 0; addBall(CX, CY); }
       rings.shift(); rings.push(makeRing(rings.length));
     }
     return {
@@ -464,13 +447,11 @@ SIMS.rings = {
           const imp = collideRing(b, CX, CY, ring.r, thick(ring), a, gh, 1);
           if (imp > 80) {
             liven(b, minSp); bounceSound();
-            if (balls.length < 30) burst(b.x, b.y, 3, ringHue(ring), 160);
           }
           const dx = b.x - CX, dy = b.y - CY, d = Math.hypot(dx, dy);
           const inGap = Math.abs(angDiff(Math.atan2(dy, dx), a)) < gh;
           if ((inGap && d > ring.r) || d > ring.r + thick(ring) + b.r) onEscape(ring, b);
         }
-        if (balls.length > 400) balls.splice(0, balls.length - 400);
       },
       frame() { const many = balls.length > 40; for (const b of balls) many ? (b.trail.length = 0) : recordTrail(b, 16); },
       draw() {
@@ -488,16 +469,11 @@ SIMS.rings = {
           ctx.restore();
         }
         const h0 = ringHue(rings[0]);
-        centerText(String(score), CY, 46 + revFlash * 10, hsl(h0 + 40, 100, 62), 0.95);
+        centerText(String(score), CY, 46, hsl(h0 + 40, 100, 62), 0.95);
         for (const b of balls) drawBall(b, '#fff', b.hue);
-        // HUD
-        const dirArrow = dir > 0 ? '↻' : '↺';
-        centerText(`${dirArrow}  ${balls.length} ball${balls.length === 1 ? '' : 's'}`, H - 120, 26, '#fff', 0.85);
-        if (combo > 1) centerText(`${combo}x COMBO`, H - 78, 30 + Math.min(combo, 15), hsl(h0 + 60, 100, 65), clamp(comboT, 0, 1));
-        centerText(`best combo ${bestCombo}`, H - 36, 16, '#aaa', 0.7);
-        if (revFlash > 0) { ctx.save(); ctx.globalAlpha = revFlash * 0.5; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(CX, CY, rings[0].r + 20, 0, TAU); ctx.stroke(); ctx.restore(); }
+        centerText(`${balls.length} ball${balls.length === 1 ? '' : 's'}`, H - 60, 24, '#fff', 0.8);
       },
-      kick(x, y) { for (const b of balls) { b.vx += (b.x - x) * 3; b.vy += (b.y - y) * 3 - 300; } if (balls.length < 400) addBall(x, y, true); },
+      kick(x, y) { for (const b of balls) { b.vx += (b.x - x) * 3; b.vy += (b.y - y) * 3 - 300; } addBall(x, y); },
     };
   },
 };
@@ -534,7 +510,7 @@ SIMS.grow = {
           if (ball.r >= P.arena - 3 - 2) {
             for (let i = 0; i < 6; i++) burst(CX + rand(-80, 80), CY + rand(-80, 80), 40, hue + i * 40, 600);
             flash = 0.6; shake = 10; zoom = 1; popTimer = 1.2; breakSound(bounces);
-            wave(CX, CY, hue, 420, 0.9, 12); wave(CX, CY, hue + 60, 300, 0.7, 8);
+            wave(CX, CY, hue, 300, 0.8, 5);
           }
         }
       },
@@ -573,7 +549,7 @@ SIMS.multiply = {
     { key: 'spawn', label: 'Balls spawned per escape', min: 1, max: 5, step: 1, value: 2 },
     { key: 'arena', label: 'Ring radius', min: 100, max: 250, step: 1, value: 210 },
     { key: 'ballSize', label: 'Ball radius', min: 3, max: 14, step: 0.5, value: 7 },
-    { key: 'maxBalls', label: 'Max balls', min: 20, max: 600, step: 10, value: 300 },
+    { key: 'maxBalls', label: 'Max balls', min: 20, max: 100000, step: 10, value: 300 },
     { key: 'minSpeed', label: 'Min bounce speed', min: 0, max: 1200, step: 10, value: 450 },
   ],
   create(P) {
@@ -599,7 +575,7 @@ SIMS.multiply = {
           if (Math.hypot(dx, dy) > P.arena && Math.abs(angDiff(Math.atan2(dy, dx), rot)) < gh + 0.05) {
             b.out = true; escaped++; born += P.spawn;
             burst(b.x, b.y, 10, b.hue, 200); breakSound(escaped);
-            wave(b.x, b.y, b.hue, 90, 0.4, 4); popup(`+${P.spawn}`, b.x, b.y - 10, hsl(b.hue, 100, 70), 24, 0.8); bgPulse = 0.5; bgHue = b.hue;
+            wave(b.x, b.y, b.hue, 90, 0.4, 4); popup(`+${P.spawn}`, b.x, b.y - 10, hsl(b.hue, 100, 70), 24, 0.8);
           }
         }
         balls = balls.filter(b => !b.out || (b.y < H + 40 && b.x > -40 && b.x < W + 40));
@@ -742,7 +718,7 @@ SIMS.plinko = {
     { key: 'cols', label: 'Pegs per row', min: 3, max: 20, step: 1, value: 9, reset: true },
     { key: 'ballSize', label: 'Ball radius', min: 2, max: 14, step: 0.5, value: 5 },
     { key: 'bounce', label: 'Bounciness', min: 0.2, max: 1.2, step: 0.01, value: 0.62 },
-    { key: 'maxBalls', label: 'Max balls alive', min: 20, max: 5000, step: 10, value: 1500 },
+    { key: 'maxBalls', label: 'Max balls alive', min: 20, max: 100000, step: 10, value: 1500 },
   ],
   create(P) {
     const top = 230, bot = H - 110, left = 20, right = W - 20;
@@ -785,7 +761,7 @@ SIMS.plinko = {
           if (b.y > bot) {
             const bi = clamp(Math.floor((b.x - left) / bw), 0, NB - 1), m = bucketMult(bi);
             buckets[bi].n++; buckets[bi].glow = 1; total++; points += m;
-            if (m >= 5 || total % 50 === 0) { popup(`x${m}`, left + (bi + 0.5) * bw, bot - 20, hsl(bi * 40, 100, 65), 22, 0.8); burst(b.x, bot, 6, bi * 40, 200); if (m >= 7) { zoom = Math.max(zoom, 0.25); bgPulse = 0.6; bgHue = bi * 40; } }
+            if (m >= 5 || total % 50 === 0) { popup(`x${m}`, left + (bi + 0.5) * bw, bot - 20, hsl(bi * 40, 100, 65), 22, 0.8); burst(b.x, bot, 6, bi * 40, 200); if (m >= 7) { zoom = Math.max(zoom, 0.25); bgPulse = 0.6 } }
             balls[i] = balls[balls.length - 1]; balls.pop();
           }
         }
@@ -844,7 +820,7 @@ SIMS.painter = {
         if (collideRing(ball, CX, CY, P.arena, 4, 0, 0, 1) > 60) {
           liven(ball, P.minSpeed, 0.12);
           const sp = Math.hypot(ball.vx, ball.vy) || 1, ns = Math.min(1800, sp + P.speedGain);
-          ball.vx *= ns / sp; ball.vy *= ns / sp; bounces++; bounceSound(); bgHue = hue; bgPulse = 0.4;
+          ball.vx *= ns / sp; ball.vy *= ns / sp; bounces++; bounceSound();
           burst(ball.x, ball.y, 6, hue, 160);
         }
         hue = (hue + 0.35) % 360; ball.hue = hue;
@@ -887,7 +863,7 @@ SIMS.splitter = {
     { key: 'gravity', label: 'Gravity', min: -500, max: 3000, step: 10, value: 700 },
     { key: 'arena', label: 'Circle radius', min: 100, max: 300, step: 1, value: 240 },
     { key: 'ballSize', label: 'Ball radius', min: 2, max: 20, step: 0.5, value: 7 },
-    { key: 'maxBalls', label: 'Pop at this many balls', min: 10, max: 5000, step: 10, value: 800 },
+    { key: 'maxBalls', label: 'Pop at this many balls', min: 10, max: 100000, step: 10, value: 800 },
     { key: 'splitChance', label: 'Split chance per bounce', min: 0.05, max: 1, step: 0.01, value: 1 },
     { key: 'minSpeed', label: 'Min bounce speed', min: 0, max: 2000, step: 10, value: 500 },
   ],
@@ -916,7 +892,7 @@ SIMS.splitter = {
         if (balls.length >= P.maxBalls) {
           popT = 1.4; rec = Math.max(rec, balls.length); flash = 0.7; shake = 14; zoom = 1; bgPulse = 1;
           for (let i = 0; i < 400; i++) { const b = balls[Math.floor(Math.random() * balls.length)]; spawnParticle(b.x, b.y, rand(-500, 500), rand(-500, 500), b.hue, rand(0.6, 1.4), rand(2, 6)); }
-          wave(CX, CY, hueN, 460, 1, 14); wave(CX, CY, hueN + 120, 320, 0.8, 8); breakSound(cycle); popup(`CYCLE ${cycle} COMPLETE`, CX, CY, '#fff', 38, 1.4);
+          wave(CX, CY, hueN, 320, 0.9, 5); breakSound(cycle); popup(`CYCLE ${cycle} COMPLETE`, CX, CY, '#fff', 38, 1.4);
         }
       },
       frame() { if (popT <= 0 && balls.length < 40) for (const b of balls) recordTrail(b, 10); else for (const b of balls) b.trail.length = 0; },
@@ -976,14 +952,13 @@ function buildParams() {
   for (const spec of SIMS[simKey].params) {
     const wrap = document.createElement('div');
     wrap.className = 'param';
-    wrap.innerHTML = `<div class="lbl"><span>${spec.label}</span><output></output></div>
+    wrap.innerHTML = `<div class="lbl"><span>${spec.label}</span><input type="number" class="num" step="any"></div>
       <input type="range" min="${spec.min}" max="${spec.max}" step="${spec.step}">`;
-    const input = wrap.querySelector('input'), out = wrap.querySelector('output');
-    input.value = P[spec.key]; out.textContent = fmt(spec, P[spec.key]);
-    input.addEventListener('input', () => {
-      P[spec.key] = +input.value; out.textContent = fmt(spec, P[spec.key]);
-      if (spec.reset) restart();
-    });
+    const input = wrap.querySelector('input[type=range]'), num = wrap.querySelector('.num');
+    input.value = P[spec.key]; num.value = +(+P[spec.key]).toFixed(3);
+    const apply = v => { P[spec.key] = v; if (spec.reset) restart(); };
+    input.addEventListener('input', () => { num.value = +input.value; apply(+input.value); });
+    num.addEventListener('input', () => { if (num.value === '' || isNaN(+num.value)) return; input.value = +num.value; apply(+num.value); });
     paramsEl.appendChild(wrap);
   }
   const resetBtn = document.createElement('button');
@@ -1032,17 +1007,14 @@ function render() {
   ctx.fillStyle = '#1b1b1f';
   ctx.fillRect(0, 0, W, H);
   const gl = ctx.createRadialGradient(CX, CY, 20, CX, CY, 560);
-  gl.addColorStop(0, hsl(bgHue, 100, 50, 0.10 + bgPulse * 0.28)); gl.addColorStop(1, hsl(bgHue, 100, 50, 0));
+  gl.addColorStop(0, hsl(bgHue, 100, 50, 0.10)); gl.addColorStop(1, hsl(bgHue, 100, 50, 0));
   ctx.fillStyle = gl; ctx.fillRect(0, 0, W, H);
   ctx.save();
-  if (shake > 0) ctx.translate(rand(-shake, shake), rand(-shake, shake));
-  if (zoom > 0) { const z = 1 + zoom * 0.07; ctx.translate(CX, CY); ctx.scale(z, z); ctx.translate(-CX, -CY); }
-  sim.draw();
+      sim.draw();
   drawParticles();
   ctx.restore();
   if (G.title) drawTitle(SIMS[simKey].title(P));
-  if (flash > 0) { ctx.fillStyle = `rgba(255,255,255,${flash * 0.35})`; ctx.fillRect(0, 0, W, H); }
-  if (G.paused) centerText('PAUSED', H - 50, 28, '#fff', 0.8);
+    if (G.paused) centerText('PAUSED', H - 50, 28, '#fff', 0.8);
 }
 
 selectSim(simKey);
